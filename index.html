@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>ЛР 1 — RGB, XYZ, LAB</title>
+</head>
+<body>
+  <h2>Цветовые модели: RGB ↔ XYZ ↔ LAB</h2>
+  <p>Палитра: <input type="color" id="palette" value="#ff0000"></p>
+  <div id="models"></div>
+  <p id="warning" role="status"></p>
+  <p id="tests"></p>
+
+<script>
+// MODEL — математика (sRGB, белая точка D65, XYZ в шкале 0–100)
+const white = [95.047, 100, 108.883];
+const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
+const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
+const rgbMatrix = [
+  [0.4124564, 0.3575761, 0.1804375],
+  [0.2126729, 0.7151522, 0.0721750],
+  [0.0193339, 0.1191920, 0.9503041]
+];
+const xyzMatrix = [
+  [ 3.2404542, -1.5371385, -0.4985314],
+  [-0.9692660,  1.8760108,  0.0415560],
+  [ 0.0556434, -0.2040259,  1.0572252]
+];
+
+function rgbToXyz(rgb) {
+  const linear = rgb.map(x => {
+    x /= 255;
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  });
+  return rgbMatrix.map(row => 100 * dot(row, linear));
+}
+
+function xyzToRgb(xyz) {
+  const linear = xyzMatrix.map(row => dot(row, xyz) / 100);
+  return linear.map(x => 255 * (x <= 0.0031308
+    ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055));
+}
+
+const d = 6 / 29;
+function xyzToLab(xyz) {
+  const [x, y, z] = xyz.map((v, i) => {
+    v /= white[i];
+    return v > d ** 3 ? Math.cbrt(v) : v / (3 * d ** 2) + 4 / 29;
+  });
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+function labToXyz([L, a, b]) {
+  const y = (L + 16) / 116;
+  return [y + a / 500, y, y - b / 200].map((v, i) =>
+    white[i] * (v > d ? v ** 3 : 3 * d ** 2 * (v - 4 / 29)));
+}
+
+function convert(model, values) {
+  let xyz = model === 'LAB' ? labToXyz(values)
+          : model === 'RGB' ? rgbToXyz(values) : values;
+  let rgb = model === 'RGB' ? values : xyzToRgb(xyz);
+
+  const clipped = rgb.some(x => x < -0.001 || x > 255.001);
+  rgb = rgb.map(x => clamp(x, 0, 255));
+  if (clipped) xyz = rgbToXyz(rgb);
+  return { RGB: rgb, XYZ: xyz,
+    LAB: model === 'LAB' && !clipped ? values : xyzToLab(xyz), clipped };
+}
+
+// VIEW — создание элементов и рисование цветных ползунков на Canvas
+const ranges = {
+  RGB: [['R', 0, 255], ['G', 0, 255], ['B', 0, 255]],
+  XYZ: [['X', 0, 96], ['Y', 0, 100], ['Z', 0, 109]],
+  LAB: [['L', 0, 100], ['a', -128, 127], ['b', -128, 127]]
+};
+const controls = [];
+const palette = document.getElementById('palette');
+const hex = rgb => '#' + rgb.map(x => Math.round(x).toString(16).padStart(2, '0')).join('');
+
+for (const model in ranges) {
+  const group = document.createElement('fieldset');
+  group.innerHTML = `<legend><b>${model}</b></legend>`;
+  ranges[model].forEach(([name, min, max], i) => {
+    const id = model + i;
+    const row = document.createElement('p');
+    row.innerHTML = `<label for="${id}">${name}:</label>
+      <input id="${id}" type="number" min="${min}" max="${max}" step="1" size="5">
+      <canvas width="210" height="24" tabindex="0" role="slider"
+        aria-label="${model} ${name}" aria-valuemin="${min}" aria-valuemax="${max}"></canvas>`;
+    const [input, canvas] = row.querySelectorAll('input, canvas');
+    controls.push({model, i, min, max, input, canvas});
+    group.append(row);
+  });
+  document.getElementById('models').append(group);
+}
+
+function draw(c, colors, value) {
+  const ctx = c.canvas.getContext('2d');
+  const gradient = ctx.createLinearGradient(10, 0, 200, 0);
+  colors.forEach((color, i) => gradient.addColorStop(i / (colors.length - 1), color));
+  ctx.clearRect(0, 0, 210, 24);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(10, 5, 190, 14);
+  ctx.strokeStyle = '#777';
+  ctx.strokeRect(10, 5, 190, 14);
+  const x = 10 + 190 * (clamp(value, c.min, c.max) - c.min) / (c.max - c.min);
+  ctx.beginPath();
+  ctx.arc(x, 12, 8, 0, 2 * Math.PI);
+  ctx.fillStyle = '#fff';
+  ctx.fill();
+  ctx.strokeStyle = '#000';
+  ctx.stroke();
+}
+
+function view(c, value, colors, skip) {
+  if (c.input !== skip) c.input.value = Math.round(value);
+  c.canvas.setAttribute('aria-valuenow', Math.round(value));
+  draw(c, colors, value);
+}
+
+// CONTROLLER — хранение точных значений и синхронизация интерфейса
+let state = convert('RGB', [255, 0, 0]);
+function render(skip) {
+  palette.value = hex(state.RGB);
+  document.getElementById('warning').textContent = state.clipped
+    ? 'Цвет вне диапазона sRGB. Выполнено обрезание (Clipping).' : '';
+  for (const c of controls) {
+    const colors = Array.from({length: 33}, (_, j) => {
+      const v = [...state[c.model]];
+      v[c.i] = c.min + (c.max - c.min) * j / 32;
+      return hex(convert(c.model, v).RGB);
+    });
+    view(c, state[c.model][c.i], colors, skip);
+  }
+}
+
+function change(c, value, skip) {
+  const values = [...state[c.model]];
+  values[c.i] = clamp(Math.round(value), c.min, c.max);
+  state = convert(c.model, values);
+  render(skip);
+}
+
+for (const c of controls) {
+  c.input.oninput = () => {
+    if (c.input.value !== '' && c.input.validity.valid)
+      change(c, Number(c.input.value), c.input);
+  };
+  c.input.onchange = () => {
+    if (c.input.value !== '' && !c.input.validity.valid)
+      change(c, Number(c.input.value));
+    else render();
+  };
+  c.input.onblur = () => render();
+  const move = e => {
+    const rect = c.canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * 210 / rect.width;
+    change(c, c.min + (c.max - c.min) * (x - 10) / 190);
+  };
+  c.canvas.onpointerdown = e => {
+    c.canvas.setPointerCapture(e.pointerId);
+    move(e);
+  };
+  c.canvas.onpointermove = e => {
+    if (c.canvas.hasPointerCapture(e.pointerId)) move(e);
+  };
+  c.canvas.onkeydown = e => {
+    const step = {ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1}[e.key];
+    if (step === undefined && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    change(c, e.key === 'Home' ? c.min : e.key === 'End' ? c.max
+      : Math.round(state[c.model][c.i]) + step);
+  };
+}
+palette.oninput = () => {
+  state = convert('RGB', [1, 3, 5].map(i => parseInt(palette.value.slice(i, i + 2), 16)));
+  render();
+};
+
+// TESTS — эталонные значения и обратные преобразования
+function tests() {
+  const checks = [];
+  const near = (a, b, eps = 0.01) => a.every((x, i) => Math.abs(x - b[i]) < eps);
+  const red = convert('RGB', [255, 0, 0]);
+  checks.push(near(red.XYZ, [41.24564, 21.26729, 1.93339]));
+  checks.push(near(red.LAB, [53.2408, 80.0925, 67.2032]));
+  checks.push(near(xyzToRgb(red.XYZ), [255, 0, 0]));
+  checks.push(near(labToXyz(red.LAB), red.XYZ));
+  checks.push(near(convert('RGB', [0, 0, 0]).LAB, [0, 0, 0]));
+  checks.push(near(convert('RGB', [255, 255, 255]).LAB, [100, 0, 0]));
+  const rgb = [30, 120, 200];
+  checks.push(near(convert('LAB', convert('RGB', rgb).LAB).RGB, rgb));
+  const outside = convert('XYZ', [96, 0, 109]);
+  checks.push(outside.clipped && outside.RGB.every(x => x >= 0 && x <= 255)
+    && near(outside.XYZ, rgbToXyz(outside.RGB)));
+  return checks.filter(Boolean).length + '/' + checks.length;
+}
+
+document.getElementById('tests').textContent = 'Пройдено тестов: ' + tests();
+render();
+</script>
+</body>
+</html>
