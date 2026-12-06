@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ru">
+<meta charset="UTF-8">
+<title>Лабораторная работа 2</title>
+<h2>Информация об изображениях</h2>
+<label>Файлы: <input id="files" type="file" multiple accept=".jpg,.jpeg,.gif,.tif,.tiff,.bmp,.png,.pcx"></label>
+<label>Папка: <input id="folder" type="file" webkitdirectory multiple></label>
+<p><progress id="progress" value="0" max="1"></progress> <span id="status">Выберите файлы или папку</span></p>
+<p><button id="prev">Назад</button> <span id="page"></span> <button id="next">Вперёд</button></p>
+<table border="1" cellpadding="5">
+  <thead>
+    <tr>
+      <th>Имя файла</th>
+      <th>Формат</th>
+      <th>Размер, px</th>
+      <th>Разрешение, DPI</th>
+      <th>Глубина, бит/пиксель</th>
+      <th>Сжатие</th>
+      <th>Статус</th>
+    </tr>
+  </thead>
+  <tbody id="body"></tbody>
+</table>
+
+<script>
+  // Преобразование готовых метаданных в строки таблицы.
+  function metadata(t, name) {
+    const get = (group, tag) => t[group + ':' + tag];
+    const format = get('File', 'FileType');
+    const group = { JPEG: 'File', PNG: 'PNG', GIF: 'GIF', BMP: 'File', PCX: 'PCX', TIFF: 'IFD0' }[format];
+    if (!group) throw Error('Неподдерживаемый формат или повреждённый файл');
+    const g = tag => get(group, tag);
+    const w = g('ImageWidth'), h = Math.abs(g('ImageHeight'));
+    if (!(w > 0 && h > 0)) throw Error('Некорректные размеры');
+    const pair = (x, y, k = 1) => x > 0 && y > 0
+      ? [x, y].map(v => Math.round(v * k * 100) / 100).join(' × ') : null;
+    function resolution(group) {
+      const unit = String(get(group, 'ResolutionUnit')).toLowerCase();
+      const k = /inch/.test(unit) ? 1 : /^(cm|centimeter|centimetre)/.test(unit) ? 2.54 : 0;
+      return k ? pair(get(group, 'XResolution'), get(group, 'YResolution'), k) : null;
+    }
+    let dpi, depth, compression = g('Compression');
+    if (format === 'JPEG') {
+      dpi = resolution('IFD0') || resolution('JFIF');
+      depth = g('BitsPerSample') * g('ColorComponents');
+      compression = g('EncodingProcess') || 'JPEG';
+    } else if (format === 'PNG') {
+      const p = tag => get('PNG-pHYs', tag) ?? g(tag);
+      if (/^meters$/i.test(p('PixelUnits'))) dpi = pair(p('PixelsPerUnitX'), p('PixelsPerUnitY'), 0.0254);
+      dpi ||= resolution('IFD0');
+      depth = g('BitDepth') * ({ 'RGB': 3, 'RGB with Alpha': 4, 'Grayscale': 1, 'Grayscale with Alpha': 2, 'Palette': 1 }[g('ColorType')]);
+      compression ||= 'Deflate';
+    } else if (format === 'GIF') {
+      depth = g('BitsPerPixel');
+      compression = 'LZW';
+    } else if (format === 'BMP') {
+      dpi = pair(g('PixelsPerMeterX'), g('PixelsPerMeterY'), 0.0254);
+      depth = g('BitDepth');
+    } else if (format === 'PCX') {
+      dpi = pair(g('XResolution'), g('YResolution'));
+      depth = g('BitsPerPixel') * g('ColorPlanes');
+      compression = g('Encoding');
+    } else {
+      dpi = resolution('IFD0');
+      const bits = String(g('BitsPerSample') ?? '').trim().split(/\s+/).map(Number);
+      depth = bits.length > 1 ? bits.reduce((a, b) => a + b, 0) : bits[0] * (g('SamplesPerPixel') || 1);
+    }
+    const expected = { jpg: 'JPEG', jpeg: 'JPEG', gif: 'GIF', tif: 'TIFF', tiff: 'TIFF', bmp: 'BMP', png: 'PNG', pcx: 'PCX' }[name.split('.').pop().toLowerCase()];
+    const warnings = Object.entries(t).filter(([key]) => /(^|:)(Warning|Error)$/.test(key)).map(([, value]) => value);
+    const status = [...(expected !== format ? ['Расширение не соответствует формату'] : []), ...warnings].join('; ') || 'OK';
+    return [name, format, `${w} × ${h}`, dpi || 'Не указано', depth > 0 ? depth : 'Не указано', compression ?? 'Не указано', status];
+  }
+
+  function workerMain() {
+    import('https://cdn.jsdelivr.net/npm/@colorhythm/exiftool-wasm@1.0.9/dist/esm/index.js').then(({ parseMetadata }) => {
+      self.onmessage = async ({ data: file }) => {
+        const name = file.webkitRelativePath || file.name;
+        try {
+          const result = await parseMetadata(file, { args: ['-j', '-G1', '-validate', '-warning', '-error', '-FileType', '-ImageWidth', '-ImageHeight', '-XResolution', '-YResolution', '-ResolutionUnit', '-PixelsPerUnitX', '-PixelsPerUnitY', '-PixelUnits', '-PixelsPerMeterX', '-PixelsPerMeterY', '-BitDepth', '-BitsPerSample', '-BitsPerPixel', '-ColorComponents', '-ColorType', '-ColorPlanes', '-SamplesPerPixel', '-Compression', '-Encoding', '-EncodingProcess'], transform: JSON.parse });
+          if (!result.success) throw Error(result.error);
+          postMessage({ row: metadata(result.data[0], name) });
+        } catch (e) {
+          postMessage({ row: [name, '—', '—', '—', '—', '—', 'Ошибка чтения: ' + e.message] });
+        }
+      };
+      postMessage({ ready: true });
+    }).catch(e => postMessage({ error: e.message }));
+  }
+
+
+  const $ = id => document.getElementById(id);
+  const rows = [], pageSize = 100;
+  let page = 0;
+  function render() {
+    const count = Math.max(1, Math.ceil(rows.length / pageSize));
+    page = Math.min(page, count - 1);
+    $('body').replaceChildren();
+    for (const values of rows.slice(page * pageSize, (page + 1) * pageSize)) {
+      const tr = $('body').insertRow();
+      for (const value of values) tr.insertCell().textContent = value;
+    }
+    $('page').textContent = `${page + 1} / ${count}`;
+    $('prev').disabled = page === 0;
+    $('next').disabled = page + 1 >= count;
+  }
+  $('prev').onclick = () => { page--; render(); };
+  $('next').onclick = () => { page++; render(); };
+  render();
+
+  async function scan(list) {
+    const files = Array.from(list).filter(f => /\.(jpe?g|gif|tiff?|bmp|png|pcx)$/i.test(f.name));
+    if (!files.length) { $('status').textContent = 'Нет поддерживаемых файлов'; return; }
+    $('files').disabled = $('folder').disabled = true;
+    rows.length = page = 0;
+    render();
+    $('progress').max = files.length;
+    $('progress').value = 0;
+    $('status').textContent = 'Загрузка библиотеки…';
+    const start = performance.now(), workers = [];
+    const url = URL.createObjectURL(new Blob([metadata.toString(), `\n(${workerMain.toString()})();`], { type: 'text/javascript' }));
+    let index = 0, last = 0;
+    try {
+      const n = Math.min(4, navigator.hardwareConcurrency || 2, files.length);
+      await Promise.all(Array.from({ length: n }, () => new Promise((resolve, reject) => {
+        const worker = new Worker(url, { type: 'module' });
+        workers.push(worker);
+        worker.onerror = e => reject(Error(e.message || 'Ошибка Worker'));
+        worker.onmessage = ({ data }) => {
+          if (data.error) { reject(Error(data.error)); return; }
+          if (data.row) {
+            rows.push(data.row);
+            $('progress').value = rows.length;
+            if (performance.now() - last > 150) {
+              $('status').textContent = `${rows.length} / ${files.length}`;
+              render(); last = performance.now();
+            }
+          }
+          if (index < files.length) worker.postMessage(files[index++]);
+          else resolve();
+        };
+      })));
+      $('status').textContent = `${rows.length} / ${files.length}; ${((performance.now() - start) / 1000).toFixed(2)} с`;
+    } catch (e) { $('status').textContent = 'Ошибка: ' + e.message; }
+    finally {
+      workers.forEach(w => w.terminate());
+      URL.revokeObjectURL(url);
+      $('files').disabled = $('folder').disabled = false;
+      $('files').value = $('folder').value = '';
+      render();
+    }
+  }
+  $('files').onchange = e => scan(e.target.files);
+  $('folder').onchange = e => scan(e.target.files);
+</script>
+
+</html>
