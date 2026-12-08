@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ЛР № 4. Растровые алгоритмы</title>
+</head>
+<body>
+<h1>Растровые алгоритмы</h1>
+<form id="settings">
+  <label>Алгоритм
+    <select name="method">
+      <option value="step">Пошаговый</option>
+      <option value="dda">ЦДА</option>
+      <option value="line">Брезенхем (отрезок)</option>
+      <option value="circle">Брезенхем (окружность)</option>
+      <option value="wu">Ву (сглаживание)</option>
+    </select>
+  </label>
+  <label>X₀ <input name="x0" type="number" min="-50" max="50" value="0" required></label>
+  <label>Y₀ <input name="y0" type="number" min="-50" max="50" value="0" required></label>
+  <span id="endpoint">
+    <label>X₁ <input name="x1" type="number" min="-50" max="50" value="5" required></label>
+    <label>Y₁ <input name="y1" type="number" min="-50" max="50" value="3" required></label>
+  </span>
+  <label id="radius" hidden>Радиус <input name="r" type="number" min="0" max="50" value="5" required disabled></label>
+  <label>Масштаб <input name="scale" type="range" min="4" max="28" value="20"></label>
+  <button>Построить</button>
+</form>
+<p>Координата (x, y) обозначает центр клетки. X растёт вправо, Y вверх. При увеличении масштаба часть растра может выйти за границы холста.</p>
+<canvas id="view" width="640" height="420" aria-label="Растр с координатной сеткой"></canvas>
+<details>
+  <summary>Пример расчёта ЦДА</summary>
+  <p>Для (0, 0) → (5, 3) число шагов равно max(5, 3) = 5. Приращения X и Y равны 1 и 0,6.
+  После округления получаются клетки (0, 0), (1, 1), (2, 1), (3, 2), (4, 2), (5, 3).</p>
+</details>
+<p><button id="benchmark" type="button">Запустить бенчмарк</button> <output id="status" aria-live="polite"></output></p>
+<section id="results" hidden>
+  <p>Каждый метод для отрезков строит один и тот же веер из 100 000 линий. Для окружностей используются 100 000 значений радиуса. Время в миллисекундах, без отрисовки.</p>
+  <table>
+    <thead><tr><th>Метод</th><th>25 000</th><th>50 000</th><th>100 000</th><th>Короткие¹</th><th>Длинные¹</th></tr></thead>
+    <tbody id="times"></tbody>
+  </table>
+  <p>¹ По 25 000 линий. Длина в шагах по ведущей оси — 5–15 и 35–50 соответственно.</p>
+  <canvas id="chart" width="640" height="260" aria-label="Графики времени по количеству и длине"></canvas>
+</section>
+<script>
+  const round = Math.round;
+  const RasterEngine = {
+    step(plot, x, y, a, b) {
+      const dx = a - x, dy = b - y;
+      const steep = Math.abs(dy) > Math.abs(dx);
+      const n = Math.max(Math.abs(dx), Math.abs(dy));
+      for (let i = 0; i <= n; i++) {
+        const t = n ? i / n : 0;
+        plot(steep ? round(x + dx * t) : x + Math.sign(dx) * i,
+          steep ? y + Math.sign(dy) * i : round(y + dy * t));
+      }
+    },
+    dda(plot, x, y, a, b) {
+      const n = Math.max(Math.abs(a - x), Math.abs(b - y));
+      const dx = (a - x) / (n || 1), dy = (b - y) / (n || 1);
+      for (let i = 0; i < n; i++, x += dx, y += dy) plot(round(x), round(y));
+      plot(a, b);
+    },
+    line(plot, x, y, a, b) {
+      const dx = Math.abs(a - x), dy = -Math.abs(b - y);
+      const sx = Math.sign(a - x), sy = Math.sign(b - y);
+      let error = dx + dy;
+      while (true) {
+        plot(x, y);
+        if (x === a && y === b) break;
+        const twice = 2 * error;
+        if (twice >= dy) { error += dy; x += sx; }
+        if (twice <= dx) { error += dx; y += sy; }
+      }
+    },
+    circle(plot, cx, cy, r) {
+      let x = r, y = 0, error = 1 - r;
+      while (x >= y) {
+        plot(cx + x, cy + y); plot(cx + y, cy + x);
+        plot(cx - x, cy + y); plot(cx - y, cy + x);
+        plot(cx + x, cy - y); plot(cx + y, cy - x);
+        plot(cx - x, cy - y); plot(cx - y, cy - x);
+        y++;
+        if (error < 0) error += 2 * y + 1;
+        else { x--; error += 2 * (y - x) + 1; }
+      }
+    },
+    wu(plot, x, y, a, b) {
+      if (x === a && y === b) { plot(x, y); return; }
+      const steep = Math.abs(b - y) > Math.abs(a - x);
+      if (steep) { [x, y] = [y, x]; [a, b] = [b, a]; }
+      if (x > a) { [x, a] = [a, x]; [y, b] = [b, y]; }
+      const slope = (b - y) / (a - x);
+      for (let col = x; col <= a; col++) {
+        const value = y + slope * (col - x), row = Math.floor(value);
+        const fraction = value - row;
+        // У целочисленных концов отрезка покрытие по ведущей оси равно 1/2.
+        const coverage = col === x || col === a ? 0.5 : 1;
+        if (steep) {
+          plot(row, col, coverage * (1 - fraction));
+          plot(row + 1, col, coverage * fraction);
+        } else {
+          plot(col, row, coverage * (1 - fraction));
+          plot(col, row + 1, coverage * fraction);
+        }
+      }
+    }
+  };
+
+  function virtualGrid(limit) {
+    const size = 2 * limit + 1;
+    const pixels = Array.from({ length: size }, () => new Uint8Array(size));
+    return {
+      pixels,
+      clear() { for (const row of pixels) row.fill(0); },
+      plot(x, y, intensity = 1) {
+        if (Math.abs(x) <= limit && Math.abs(y) <= limit) {
+          pixels[y + limit][x + limit] = round(255 * intensity);
+        }
+      }
+    };
+  }
+
+  function paint(canvas, pixels, scale) {
+    const g = canvas.getContext('2d');
+    const cx = canvas.width / 2, cy = canvas.height / 2;
+    const middle = (pixels.length - 1) / 2;
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    g.fillStyle = '#175bb0';
+    for (let y = 0; y < pixels.length; y++) {
+      for (let x = 0; x < pixels.length; x++) {
+        if (!pixels[y][x]) continue;
+        g.globalAlpha = pixels[y][x] / 255;
+        g.fillRect(cx + (x - middle - 0.5) * scale, cy - (y - middle + 0.5) * scale, scale, scale);
+      }
+    }
+    g.globalAlpha = 1;
+    g.fillStyle = '#ccc';
+    for (let x = cx % scale + scale / 2 - scale; x < canvas.width; x += scale) g.fillRect(x, 0, 1, canvas.height);
+    for (let y = cy % scale + scale / 2 - scale; y < canvas.height; y += scale) g.fillRect(0, y, canvas.width, 1);
+    g.fillStyle = '#222';
+    g.fillRect(cx, 0, 1, canvas.height);
+    g.fillRect(0, cy, canvas.width, 1);
+    g.fillText('X', canvas.width - 12, cy - 5);
+    g.fillText('Y', cx + 5, 12);
+    g.fillText('0', cx + 4, cy + 12);
+    for (let i = -5 * Math.floor(middle / 5); i <= middle; i += 5) {
+      if (!i) continue;
+      g.fillText(i, cx + i * scale - 4, cy + 12);
+      g.fillText(i, cx + 4, cy - i * scale + 3);
+    }
+  }
+
+  const get = id => document.getElementById(id);
+  const form = get('settings'), fields = form.elements, grid = virtualGrid(101);
+  function draw() {
+    if (!form.checkValidity()) return;
+    const { method, x0, y0, x1, y1, r, scale } = fields;
+    grid.clear();
+    const args = method.value === 'circle' ? [+r.value] : [+x1.value, +y1.value];
+    RasterEngine[method.value](grid.plot, +x0.value, +y0.value, ...args);
+    paint(get('view'), grid.pixels, +scale.value);
+  }
+  fields.method.onchange = () => {
+    const circle = fields.method.value === 'circle';
+    get('endpoint').hidden = fields.x1.disabled = fields.y1.disabled = circle;
+    get('radius').hidden = fields.r.disabled = !circle;
+    draw();
+  };
+  fields.scale.oninput = draw;
+  form.onsubmit = event => { event.preventDefault(); draw(); };
+  draw();
+
+  function randomFan(count, min, max) {
+    return Array.from({ length: count }, (_, i) => {
+      const major = min + Math.floor(Math.random() * (max - min + 1));
+      const minor = 1 + Math.floor(Math.random() * (major - 1));
+      const x = (i & 1) ? minor : major, y = (i & 1) ? major : minor;
+      return [(i & 2) ? -x : x, (i & 4) ? -y : y];
+    });
+  }
+
+  function drawChart(rows) {
+    const g = get('chart').getContext('2d');
+    g.clearRect(0, 0, 640, 260);
+    const colors = ['#175bb0', '#a14300', '#19804a', '#7726a5', '#555'];
+    function panel(left, title, labels, offset) {
+      const max = Math.max(1, ...rows.flatMap(row => row.slice(offset, offset + labels.length)));
+      g.fillStyle = '#222';
+      g.fillText(title + ' (мс, шкала до ' + max.toFixed(1) + ')', left, 16);
+      g.fillRect(left, 28, 1, 167);
+      g.fillRect(left, 195, 295, 1);
+      labels.forEach((label, i) => {
+        const group = left + 10 + i * (290 / labels.length);
+        g.fillText(label, group, 210);
+        rows.forEach((row, j) => {
+          const value = row[offset + i];
+          if (value == null) return;
+          const h = 156 * value / max;
+          g.fillStyle = colors[j];
+          g.fillRect(group + j * 15, 195 - h, 12, h);
+        });
+        g.fillStyle = '#222';
+      });
+    }
+    panel(8, 'Количество примитивов', ['25 000', '50 000', '100 000'], 0);
+    panel(330, 'Длина отрезка', ['5–15', '35–50'], 3);
+    ['Пошаговый', 'ЦДА', 'Брезенхем', 'Ву', 'Окружность'].forEach((label, i) => {
+      g.fillStyle = colors[i];
+      g.fillRect(8 + i * 120, 232, 10, 10);
+      g.fillStyle = '#222';
+      g.fillText(label, 22 + i * 120, 241);
+    });
+  }
+
+  get('benchmark').onclick = () => {
+    const button = get('benchmark'), status = get('status');
+    button.disabled = true;
+    status.value = 'Выполняется…';
+    requestAnimationFrame(() => setTimeout(() => {
+      try {
+        const fan = randomFan(100000, 2, 50);
+        const short = randomFan(25000, 5, 15), long = randomFan(25000, 35, 50);
+        const radii = Array.from({ length: 100000 }, (_, i) => 1 + i % 50);
+        const target = virtualGrid(51);
+        const methods = ['step', 'dda', 'line', 'wu', 'circle'];
+        function time(method, items, count) {
+          target.clear();
+          const run = RasterEngine[method], start = performance.now();
+          if (method === 'circle') {
+            for (let i = 0; i < count; i++) run(target.plot, 0, 0, items[i]);
+          } else {
+            for (let i = 0; i < count; i++) run(target.plot, 0, 0, items[i][0], items[i][1]);
+          }
+          return performance.now() - start;
+        }
+        const rows = methods.map(method => {
+          time(method, method === 'circle' ? radii : fan, 2000);
+          return method === 'circle'
+            ? [time(method, radii, 25000), time(method, radii, 50000), time(method, radii, 100000), null, null]
+            : [time(method, fan, 25000), time(method, fan, 50000), time(method, fan, 100000),
+              time(method, short, short.length), time(method, long, long.length)];
+        });
+        get('times').replaceChildren();
+        const table = get('times');
+        rows.forEach((values, i) => {
+          const row = table.insertRow();
+          row.insertCell().textContent = fields.method.querySelector('[value="' + methods[i] + '"]').textContent;
+          values.forEach(value => { row.insertCell().textContent = value == null ? '—' : value.toFixed(2); });
+        });
+        drawChart(rows);
+        get('results').hidden = false;
+        status.value = 'Готово';
+      } catch (error) {
+        status.value = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }, 0));
+  };
+</script>
+</body>
+</html>
