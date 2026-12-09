@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ЛР № 6. Трёхмерная буква М</title>
+</head>
+<body>
+<h1>Трёхмерная буква «М»</h1>
+<form id="settings">
+  <p>
+    <label>Масштаб X <input name="sx" type="number" step="any" min="-1000" max="1000" value="1" required></label>
+    <label>Y <input name="sy" type="number" step="any" min="-1000" max="1000" value="1" required></label>
+    <label>Z <input name="sz" type="number" step="any" min="-1000" max="1000" value="1" required></label>
+  </p>
+  <p>
+    <label>Перенос X <input name="tx" type="number" step="any" min="-1000" max="1000" value="0" required></label>
+    <label>Y <input name="ty" type="number" step="any" min="-1000" max="1000" value="0" required></label>
+    <label>Z <input name="tz" type="number" step="any" min="-1000" max="1000" value="0" required></label>
+  </p>
+  <p>
+    <label>Ось вращения X <input name="ax" type="number" step="any" value="1" required></label>
+    <label>Y <input name="ay" type="number" step="any" value="1" required></label>
+    <label>Z <input name="az" type="number" step="any" value="1" required></label>
+    <label>Угол, ° <input name="angle" type="number" step="any" value="0" required></label>
+  </p>
+  <button>Применить</button>
+  <button type="reset">Сбросить</button>
+</form>
+<p><output id="message" aria-live="polite"></output></p>
+<div>
+  <canvas id="axon" width="300" height="240" aria-label="Аксонометрия"></canvas>
+  <canvas id="xy" width="300" height="240" aria-label="Проекция Oxy"></canvas>
+</div>
+<div>
+  <canvas id="xz" width="300" height="240" aria-label="Проекция Oxz"></canvas>
+  <canvas id="yz" width="300" height="240" aria-label="Проекция Oyz"></canvas>
+</div>
+<h2>Итоговая матрица M = T × R × S</h2>
+<p>Порядок действий: масштабирование, вращение вокруг оси через начало координат, перенос.</p>
+<pre id="matrix"></pre>
+<script>
+  const contour = [
+    [-3, -3], [-3, 3], [-2, 3], [0, 0], [2, 3], [3, 3],
+    [3, -3], [2, -3], [2, 1.3], [0, -1.7], [-2, 1.3], [-2, -3]
+  ];
+  const vertices = [-0.75, 0.75].flatMap(z => contour.map(([x, y]) => [x, y, z]));
+  const edges = contour.flatMap((_, i) => {
+    const n = contour.length, next = (i + 1) % n;
+    return [[i, next], [i + n, next + n], [i, i + n]];
+  });
+
+  function matrix(scale, axis, degrees, translation) {
+    // Масштабирование оси перед нормализацией защищает от переполнения.
+    const max = Math.max(...axis.map(Math.abs));
+    const turn = degrees % 360;
+    if (max === 0 && turn !== 0) throw new Error('Для вращения задайте ненулевой вектор оси.');
+    const unit = max ? axis.map(v => v / max) : [1, 0, 0];
+    const length = Math.hypot(...unit);
+    const [x, y, z] = unit.map(v => v / length);
+    const rad = turn * Math.PI / 180;
+    const c = Math.cos(rad), s = Math.sin(rad), t = 1 - c;
+    const rotation = [
+      [c + x * x * t, x * y * t - z * s, x * z * t + y * s],
+      [y * x * t + z * s, c + y * y * t, y * z * t - x * s],
+      [z * x * t - y * s, z * y * t + x * s, c + z * z * t]
+    ];
+    return [
+      ...rotation.map((row, i) => [...row.map((v, j) => v * scale[j]), translation[i]]),
+      [0, 0, 0, 1]
+    ];
+  }
+
+  function transform(point, m) {
+    return m.slice(0, 3).map(([a, b, c, d]) => a * point[0] + b * point[1] + c * point[2] + d);
+  }
+
+  const views = [
+    ['axon', 'Аксонометрия', ([x, y, z]) => [(x - z) / Math.sqrt(2), (2 * y - x - z) / Math.sqrt(6)]],
+    ['xy', 'Oxy', ([x, y]) => [x, y]],
+    ['xz', 'Oxz', ([x, , z]) => [x, z]],
+    ['yz', 'Oyz', ([, y, z]) => [y, z]]
+  ];
+  const axes = [
+    ['X', '#a32121', [4, 0, 0]],
+    ['Y', '#1d7139', [0, 4, 0]],
+    ['Z', '#205ba5', [0, 0, 4]]
+  ];
+  const get = id => document.getElementById(id);
+
+  function paint(id, title, points, projectedAxes, scale) {
+    const canvas = get(id), g = canvas.getContext('2d');
+    const cx = canvas.width / 2, cy = canvas.height / 2 + 8;
+    const screen = ([x, y]) => [cx + scale * x, cy - scale * y];
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    g.strokeStyle = '#aaa';
+    g.strokeRect(0.5, 0.5, canvas.width - 1, canvas.height - 1);
+    g.fillStyle = '#222';
+    g.font = '14px sans-serif';
+    g.fillText(title, 8, 18);
+    g.font = '12px sans-serif';
+    g.fillText('O', cx + 4, cy + 14);
+    for (const [label, color, point] of projectedAxes) {
+      const length = Math.hypot(...point);
+      if (!length) continue;
+      const [x, y] = screen(point.map(v => 58 * v / (length * scale)));
+      g.strokeStyle = g.fillStyle = color;
+      g.beginPath();
+      g.moveTo(2 * cx - x, 2 * cy - y);
+      g.lineTo(x, y);
+      g.stroke();
+      g.fillText(label, x + 3, y - 3);
+    }
+    const pixels = points.map(screen);
+    g.strokeStyle = '#222';
+    g.beginPath();
+    for (const [a, b] of edges) {
+      g.moveTo(...pixels[a]);
+      g.lineTo(...pixels[b]);
+    }
+    g.stroke();
+    if (points.every(([x, y]) => x === points[0][0] && y === points[0][1])) {
+      g.fillRect(pixels[0][0] - 2, pixels[0][1] - 2, 4, 4);
+    }
+  }
+
+  const form = get('settings');
+  function draw() {
+    try {
+      const read = (...names) => names.map(name => form.elements[name].valueAsNumber);
+      const m = matrix(read('sx', 'sy', 'sz'), read('ax', 'ay', 'az'),
+        read('angle')[0], read('tx', 'ty', 'tz'));
+      const model = vertices.map(point => transform(point, m));
+      const projected = views.map(([, , project]) => model.map(project));
+      const extent = Math.max(4, ...projected.flat(2).map(Math.abs));
+      views.forEach(([id, title, project], i) => {
+        paint(id, title, projected[i], axes.map(([label, color, end]) => [label, color, project(end)]), 90 / extent);
+      });
+      get('matrix').textContent = m.map(row => row.map(v => Number(v.toFixed(6)).toString().padStart(11)).join(' ')).join('\n');
+      get('message').value = 'Вершин: ' + vertices.length + ', рёбер: ' + edges.length + '.';
+    } catch (error) {
+      get('message').value = error.message + ' Показан предыдущий результат.';
+    }
+  }
+  form.onsubmit = event => { event.preventDefault(); draw(); };
+  form.onreset = () => setTimeout(draw, 0);
+  draw();
+</script>
+</body>
+</html>
