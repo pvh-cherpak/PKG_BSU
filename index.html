@@ -53,7 +53,6 @@
     }
 
     function midpoint(x, y, a, b, box) {
-      // Делим отрезок только там, где маски не дают однозначного ответа.
       function split(x, y, a, b, left, right) {
         if (left & right) return null;
         if (!(left | right)) return [x, y, a, b];
@@ -144,7 +143,6 @@
     const algorithms = { midpoint, cohen, liang };
     function clip(method, x, y, a, b, box, stats) {
       const first = code(x, y, box), last = code(a, b, box);
-      // Общий бит означает, что весь AABB отрезка находится за одной границей.
       if (first & last) return null;
       if (!(first | last)) return [x, y, a, b];
       return algorithms[method](x, y, a, b, box, stats);
